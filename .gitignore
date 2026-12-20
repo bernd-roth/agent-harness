@@ -1,0 +1,28 @@
+# Python build output and local tools
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+dist/
+*.pyz
+.idea/
+.vscode/
+
+# Workstation settings and credentials
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.jks
+*.keystore
+*.log
+*.sock
+*.bak
+.continue/
+.qwen-agent-backups/
+continue.yaml
+config.yaml
+README.local.md
+qwen-agent.service
