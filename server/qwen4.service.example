@@ -1,0 +1,21 @@
+[Unit]
+Description=Qwen4-35B-A3B for Continue
+StartLimitIntervalSec=180
+StartLimitBurst=4
+
+[Service]
+Type=exec
+WorkingDirectory=%h/llm/agent
+Environment=QWEN_SERVER=127.0.0.1
+Environment=QWEN_CLIENTS=127.0.0.1
+Environment=QWEN4_DEBUG_LOG=0
+ExecStart=%h/llm/agent/.venv/bin/python -B -m server.qwen4
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

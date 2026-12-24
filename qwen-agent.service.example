@@ -1,10 +1,10 @@
 [Unit]
-Description=Read-only Qwen Python agent for Continue
+Description=Qwen4 Python agent for Continue in all IDE projects
 
 [Service]
 Type=exec
-Environment=QWEN_AGENT_UPSTREAM=http://127.0.0.1:8080/v1
-ExecStart=/usr/bin/python3 -B -u %h/qwen-agent.pyz --continue -w %h/StudioProjects/MyProject
+Environment=QWEN_AGENT_UPSTREAM=http://127.0.0.1:8081/v1
+ExecStart=/usr/bin/python3 -B -u %h/qwen-agent.pyz --continue --model Qwen4-35B-A3B --key-file %h/.config/qwen-agent/upstream.key
 UMask=0077
 NoNewPrivileges=yes
 Restart=on-failure

@@ -54,7 +54,7 @@ class ClientTests(unittest.TestCase):
             runpy.run_path(str(MAIN), run_name="__main__")
         self.assertIn("passed", stdout.getvalue())
         self.assertNotIn("test-key", stdout.getvalue() + stderr.getvalue())
-        first.connect.assert_called_once_with(str(Path.home() / "llm/qwen.sock"))
+        first.connect.assert_called_once_with(str(Path.home() / "llm/qwen4.sock"))
         headers, body = request(first)
         self.assertIn(b"POST /v1/chat/completions HTTP/1.1", headers)
         self.assertIn(b"Authorization: Bearer test-key", headers)
@@ -64,6 +64,10 @@ class ClientTests(unittest.TestCase):
         _, follow_up = request(second)
         self.assertEqual(follow_up["messages"][-1],
                          {"role": "tool", "content": "1: ab12cd34", "tool_call_id": "read1"})
+
+    def test_explicit_qwen3_keeps_its_own_local_socket(self):
+        client = Qwen(key_file=self.key, model="Qwen3-Coder-Next")
+        self.assertEqual(client.socket_path, Path.home() / "llm/qwen.sock")
 
     def test_lan_client_and_plain_chat(self):
         sock = reply({"content": "Hi"})

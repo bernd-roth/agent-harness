@@ -48,13 +48,17 @@ def run():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="test tool use on a temporary file")
     mode.add_argument("--continue", dest="bridge", action="store_true",
-                      help="back up Continue, add our model and serve the selected project on this PC")
+                      help="serve all Continue projects via IDE tools, or use -w for a fixed Chat workspace")
     mode.add_argument("--restore-continue", action="store_true",
                       help="remove just our model from Continue's local config")
     parser.add_argument("--model", default=MODEL, help=f"model alias (default {MODEL})")
     parser.add_argument("--base-url", help="remote API base, e.g. http://qwen.example.com:8080/v1")
     parser.add_argument("--key-file", type=Path, help="API key file (local default ~/llm/api.key)")
+    parser.add_argument("--debug-log", action="store_true",
+                        help="record Continue prompts and replies in ~/.local/state/qwen-agent/debug.jsonl")
     args = parser.parse_args()
+    if args.debug_log and not args.bridge:
+        parser.error("--debug-log requires --continue")
     if args.check and (args.prompt is not None or args.workspace or args.edit):
         parser.error("--check uses its own temporary project and prompt")
     if args.base_url and not args.key_file:
@@ -62,10 +66,8 @@ def run():
     if args.edit and not (args.workspace and sys.stdin.isatty() and sys.stderr.isatty()):
         parser.error("--edit needs --workspace and an interactive terminal for approval")
     if args.bridge or args.restore_continue:
-        if args.prompt is not None or args.base_url or args.model != MODEL:
-            parser.error("Continue mode uses the configured LAN model and takes prompts in the IDE")
-        if args.bridge and not args.workspace:
-            parser.error("select the project for --continue using -w . in its root directory")
+        if args.prompt is not None or args.base_url:
+            parser.error("Continue mode uses QWEN_AGENT_UPSTREAM and takes prompts in the IDE")
         if args.restore_continue and (args.workspace or args.edit or args.key_file):
             parser.error("use --restore-continue by itself")
         from continue_bridge import run_bridge

@@ -29,6 +29,16 @@ READ_ONLY = re.compile(r"\b(?:read[- ]only|no (?:edits?|changes?|writes?)|"
 NO_TOOLS = re.compile(r"\b(?:no tools|without (?:using )?tools|don't use tools|do not use tools)\b")
 FOLLOW_UP = re.compile(r"\b(?:it|that|there|them|those|same|next (?:lines?|\d+)|continue)\b")
 GENERAL = re.compile(r"(?:how (?:can|do|should) i|(?:explain |show me )?how to|what (?:is|are))\b")
+CALCULATION = re.compile(
+    r"(?:(?:what(?:'s| is)|calculate|compute|evaluate)\s+)?"
+    r"[-+ (]*\d[\d.() ]*[-+*/×÷%x^][\d.() +*/×÷%x^-]*\d[) ]*[?=.!]?",
+    re.IGNORECASE,
+)
+
+
+def standalone_calculation(prompt):
+    """Recognize self-contained arithmetic for context selection. Qwen still answers."""
+    return len(prompt) <= 256 and bool(CALCULATION.fullmatch(prompt.strip()))
 
 # Match the entire request. A second file, line range, condition or extra action
 # should go to the regular tool loop. Preserve case and spaces inside quotes.
@@ -117,3 +127,41 @@ def route(prompt, history, tools):
         previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
         selected = infer(prompt, previous, set(tools) - INSPECT - {EDIT})
     return prompt, {name: tool for name, tool in tools.items() if name in selected}
+
+
+# Continue provides the actual definitions, argument names and tool policies.
+# A Plan request may only use inspection tools, even if a client offers more.
+IDE_INSPECT = {
+    "read_file", "read_currently_open_file", "file_glob_search", "ls", "list_files",
+    "grep_search", "search_text", "view_diff", "read_skill", "codebase_search",
+    "fetch_url_content", "search_web",
+}
+
+
+def ide_tools(prompt, previous, offered, plan):
+    """Narrow common IDE tasks and leave complex Agent tasks to the IDE's tool policy."""
+    if plan or READ_ONLY.search(prompt.casefold()):
+        offered = {k: v for k, v in offered.items() if k in IDE_INSPECT}
+    if prompt.lstrip().startswith("[tools="):
+        return route(prompt, [], offered)
+    text = prompt.strip().casefold()
+    if not offered or standalone_calculation(prompt) or NO_TOOLS.search(text) or re.fullmatch(
+            r"(?:hi|hello|hey|thanks|thank you)[.!? ]*", text):
+        return prompt, {}
+    if (GENERAL.match(text) and not PROJECT.search(text) and not FILE.search(text)
+            and not FOLLOW_UP.search(text) and not SEARCH.search(text)
+            and not re.search(r"\b(?:my|our|this|current|file|build|diff|commit|branch|code)\b", text)):
+        return prompt, {}
+    intent = infer(prompt, previous)
+    if intent == {"list_files"}:
+        names = {"ls", "list_files"}
+    elif intent == {"read_file"} and direct_read_path(prompt):
+        names = {"read_file"}
+    elif intent == {"search_text"}:
+        names = {"grep_search", "search_text", "file_glob_search", "read_file"}
+    elif intent and intent <= INSPECT and READ.search(text):
+        names = IDE_INSPECT
+    else:
+        return prompt, offered
+    selected = {k: v for k, v in offered.items() if k in names}
+    return prompt, selected or offered

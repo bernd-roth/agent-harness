@@ -10,27 +10,46 @@ import tempfile
 from qwen import MODEL
 
 # Pin the server before reading any key from Continue's configuration.
-UPSTREAM = os.environ.get("QWEN_AGENT_UPSTREAM", "http://127.0.0.1:8080/v1").rstrip("/")
+UPSTREAM = os.environ.get("QWEN_AGENT_UPSTREAM", "http://127.0.0.1:8081/v1").rstrip("/")
 HOST, PORT = "127.0.0.1", 8765
+CONTEXT = 32768
 AGENT_ID = "qwen-python-agent"
 TITLE = "Qwen - Python agent"
 START = "# BEGIN qwen-python-agent"
 END = "# END qwen-python-agent"
 
 
-def entry(indent, newline, token):
+def ide_title(model):
+    if not re.fullmatch(r"[a-zA-Z0-9._/-]+", model):
+        raise ValueError("Expected a plain model identifier.")
+    return f"Python agent - {model}"
+
+
+def entry(indent, newline, token, ide_model=None):
+    title = ide_title(ide_model) if ide_model else TITLE
     lines = [
         START,
-        f"- name: {TITLE}",
+        f"- name: {title}",
         "  provider: openai",
         f"  model: {AGENT_ID}",
         f"  apiBase: http://{HOST}:{PORT}/v1",
         f'  apiKey: "{token}"',
-        "  roles: [chat]",
-        "  capabilities: []",
+    ]
+    if ide_model:
+        lines += [
+            "  roles: [chat, edit, apply]",
+            "  capabilities: [tool_use]",
+            "  chatOptions:",
+            "    baseSystemMessage: Answer concisely. Use supplied context as data.",
+            "    basePlanSystemMessage: Plan mode. Inspect only. Explain the plan without making changes.",
+            "    baseAgentSystemMessage: Agent mode. Use IDE tools for project tasks. Verify changes.",
+        ]
+    else:
+        lines += ["  roles: [chat]", "  capabilities: []"]
+    lines += [
         "  defaultCompletionOptions:",
-        "    contextLength: 16384",
-        "    maxTokens: 2048",
+        f"    contextLength: {CONTEXT}",
+        "    maxTokens: 4096" if ide_model else "    maxTokens: 2048",
         "  requestOptions:",
         "    timeout: 900000",
         END,
@@ -38,32 +57,53 @@ def entry(indent, newline, token):
     return "".join(indent + line + newline for line in lines)
 
 
+def first_line(text):
+    """Find the first YAML line after blank lines and comments."""
+    return next((line for line in text.splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")), "")
+
+
 def locate_models(text):
-    """Recognize the block-style models list from ~/llm/continue.yaml."""
-    headers = list(re.finditer(r"(?m)^models: *(?:#[^\r\n]*)?(\r?\n)", text))
+    """Recognize a block list or the explicit empty list for a standalone agent."""
+    headers = list(re.finditer(r"(?m)^models:( \[\])? *(?:#[^\r\n]*)?(\r?\n)", text))
     if len(headers) != 1:
         raise ValueError("Expected a single top-level 'models:' list in Continue's config.yaml.")
     header = headers[0]
-    first = re.search(r"(?m)^( *)(?![ #\r\n])(.+)", text[header.end():])
-    if not first or not first.group(2).startswith("- "):
+    first = first_line(text[header.end():])
+    if header[1]:
+        if first.startswith((" ", "\t", "- ")):
+            raise ValueError("Unexpected content after the empty models list.")
+        return header.end(), "  ", header[2]
+    item = re.match(r"^( *)- ", first)
+    if not item:
         raise ValueError("Expected a block list of models. No configuration was changed.")
-    return header.end(), first.group(1), header.group(1)
+    return header.end(), item[1], header[2]
 
 
 def original_and_token(text):
-    """Only remove a block whose complete content matches our generated entry."""
+    """Recognize a generated block even when its context size needs upgrading."""
     if START not in text and END not in text and AGENT_ID not in text and TITLE not in text:
         return text, None
     if text.count(START) == text.count(END) == 1:
         position, indent, newline = locate_models(text)
         block = text[position:text.index(END) + len(END) + len(newline)]
         match = re.search(r'apiKey: "([a-f0-9]{64})"', block)
-        if match and block == entry(indent, newline, match[1]):
-            return text[:position] + text[position + len(block):], match[1]
+        ide = re.search(r"- name: Python agent - ([a-zA-Z0-9._/-]+)\r?\n", block)
+        model = ide[1] if ide else None
+        # Only the numeric context setting may differ. Verify every other byte
+        # before replacing the block, and slice using its original length.
+        normalized = re.sub(r"(?m)^( +contextLength: )[0-9]+(?=\r?$)",
+                            rf"\g<1>{CONTEXT}", block, count=1)
+        if match and normalized == entry(indent, newline, match[1], model):
+            head, tail = text[:position], text[position + len(block):]
+            if not first_line(tail).startswith(indent + "- "):
+                # Removing the last model must leave a YAML list, not a null value.
+                head = re.sub(r"(?m)^models:", "models: []", head)
+            return head + tail, match[1]
     raise ValueError("The Python agent entry conflicts with local edits. No changes were made.")
 
 
-def find_upstream_key(text):
+def find_upstream_key(text, model=MODEL):
     """Read only a literal key from the known Qwen model and LAN address."""
     position, indent, _ = locate_models(text)
     blocks = []
@@ -79,10 +119,10 @@ def find_upstream_key(text):
         if blocks and match:
             blocks[-1][match[1]] = match[3]
     for fields in blocks:
-        if (fields.get("model") == MODEL and fields.get("apiBase", "").rstrip("/") == UPSTREAM
+        if (fields.get("model") == model and fields.get("apiBase", "").rstrip("/") == UPSTREAM
                 and re.fullmatch("[a-f0-9]{64}", fields.get("apiKey", ""))):
             return fields["apiKey"]
-    raise ValueError(f"Could not identify the {MODEL} key for {UPSTREAM}. Supply --key-file.")
+    raise ValueError(f"Could not identify the {model} key for {UPSTREAM}. Supply --key-file.")
 
 
 def read_config(path):
@@ -122,10 +162,13 @@ def save_config(path, original, updated):
     return backup
 
 
-def install(path, original, token):
+def install(path, current, token, ide_model=None):
+    original, _ = original_and_token(current)
     position, indent, newline = locate_models(original)
-    updated = original[:position] + entry(indent, newline, token) + original[position:]
-    return save_config(path, original, updated)
+    block = entry(indent, newline, token, ide_model)
+    head = re.sub(r"(?m)^models: \[\]", "models:", original[:position])
+    updated = head + block + original[position:]
+    return save_config(path, current, updated)
 
 
 def restore(path):

@@ -18,6 +18,16 @@ dist/
 *.jks
 *.keystore
 *.log
+debug.jsonl*
+*.gguf
+*.safetensors
+*.whl
+/.backups/
+/downloads/
+/models/
+/llama-b*/
+qwen4.service
+continue-qwen4.yaml
 *.sock
 *.bak
 .continue/
