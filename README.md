@@ -1,141 +1,159 @@
 # Agent Harness
 
-A Python coding agent for Qwen4-35B-A3B and Qwen3-Coder-Next. Run it in a terminal or use it from Continue in Android Studio. It uses Python 3.10 or later and the standard library. The model runs separately behind an OpenAI-compatible chat completions endpoint.
+Use **Qwen4-35B-A3B** from Continue in Android Studio or from a terminal. The Python agent selects tools for each request. The optional [Linux server](server/README.md) runs the model with llama.cpp. The server and Continue configuration both use a **32,768-token context window**.
 
-The [optional Qwen4 server](server/README.md) runs llama.cpp on Linux. Its request log can be matched to the Continue bridge log by request ID.
-
-The harness selects tools locally on each turn. A greeting sends no tool definitions. For a request like “Read settings.gradle.kts and explain what it does,” Python reads the file first. If the file fits in one page, Qwen can answer with one model call.
-
-## Try it locally
-
-From the repository root, run the offline tests. They use temporary projects and simulated model responses.
-
-```sh
-python3 -m unittest -v
+```text
+Continue in Android Studio ──► Python bridge on 127.0.0.1:8765 ──┐
+Continue with Quick Chat ────────────────────────────────────────┴─► Qwen4 on port 8081
+Terminal on the model host ────────────────────────────────────────► ~/llm/qwen4.sock
 ```
 
-The terminal agent defaults to Qwen4-35B-A3B on `~/llm/qwen4.sock` and reads the private key from `~/llm/api.key`. With that server running, try the live check and a read-only task.
+[**qwen.py**](qwen.py) is the client used by the terminal and the bridge. [**server/qwen4.py**](server/qwen4.py) starts the model and accepts requests. Only the model host needs the server package, weights and llama.cpp.
 
-```sh
-python3 . --check
-python3 . -w . "Read routing.py and explain how tool selection works."
-```
-
-The live check asks Qwen to retrieve a random code from a temporary file. It exercises model-requested tool use and the follow-up completion. For a remote server, pass the API base and key file explicitly. Replace the example URL with your own trusted endpoint.
-
-```sh
-python3 . --base-url https://qwen.example.com/v1 --key-file ~/.qwen/api.key -w .
-```
-
-Omit the task to start a conversation. Use `/tools` to see registered tools, `/reset` to clear the last four exchanges, and `/quit` to exit. Without `-w`, the agent has no workspace access. For another compatible model alias in the terminal, pass `--model`.
-
-## Terminal tool selection
-
-| Request | What happens |
-| --- | --- |
-| Hello | No tools |
-| List the project files | Qwen can call `list_files` |
-| Read app/build.gradle.kts | Python calls `read_file` before inference |
-| Find usages of MainActivity | Qwen can call `search_text` |
-| Find the launcher and show me its Kotlin file | Qwen can search and read |
-| Rename foo to bar in Main.kt | Qwen can read the file and propose a replacement if `--edit` is enabled |
-
-[The routing rules](routing.py) recognize English requests, file paths and short follow-ups. For a direct read, use the exact project-relative path. Quote paths containing spaces. The harness sends the numbered text as a tool result. It can offer `read_file` for more pages and drops tool results between turns. Multiple files, line ranges and edits use the regular tool loop.
-
-If the rules miss your intent, prefix the message with `[tools=none]`, `[tools=all]` or a list such as `[tools=read_file,search_text]`. The prefix applies to one turn and can only select registered tools. To compare direct and model-requested reads, repeat the same question with `[tools=read_file]`.
-
-Each turn allows up to eight tool calls. The trace shows the selected tools, elapsed time per request and input tokens when the server reports them. Token counts can include cached context.
-
-## Fixed workspace access
-
-Tools run on the machine where you start Python, inside the directory selected with `-w`. The workspace is read-only by default. To review edits, run `python3 . -w . --edit` in an interactive terminal. Each proposed replacement must match a unique block in an existing file. Inspect the diff and type `yes` to apply it. Press Enter to decline. Approved edits persist if a later request fails.
-
-The agent has no shell tool. It skips hidden paths, symlinks, common credentials and several build directories. Reads are limited to regular UTF-8 files of at most 512 KiB, 80 lines per page and 4,000 characters per tool result. Literal searches inspect up to 1,000 candidate files and return up to 25 matches.
-
-Use a trusted project directory and keep secrets outside it. Filename filters cannot detect every secret. Prompts and file excerpts go to the model server. Use HTTPS or a trusted private network.
+- [Set up Continue and switch between the agent and direct Chat](#switch-agents-in-android-studio)
+- [Run the terminal agent](#try-it-locally)
+- [Trace a request on both machines](#debug-requests)
+- [Update an existing installation](#update-an-existing-installation)
 
 ## Switch agents in Android Studio
 
-Use a Continue v1 configuration at `~/.continue/config.yaml` with a block-style `models` list. To use the Python agent by itself, start with `models: []`. The bridge adds one local model for all projects.
+In Continue, choose **Local Config**. Select **Python agent - Qwen4-35B-A3B** for Chat, Edit and Apply. Chat, Plan and Agent share the Chat selection. The same configuration works across imported projects. If a project has its own profile selected, switch it to Local Config.
 
-1. Run the bridge from source on the IDE machine, or [build the portable archive](#build-the-portable-archive) and copy it to your home directory.
-2. Put the server key in `~/.config/qwen-agent/upstream.key` on the IDE machine. Restrict access to your account. On Linux, use mode `0700` for the directory and `0600` for the file.
-3. Set `QWEN_AGENT_UPSTREAM` to your trusted model API base, including `/v1`. It defaults to `http://127.0.0.1:8081/v1`. Replace the example address, start the bridge and leave it running.
+| Mode | Who handles project access? |
+| --- | --- |
+| Chat | Continue supplies the conversation and attached context. |
+| Plan | The bridge limits the available IDE tools to inspection. |
+| Agent | Continue runs tools in the requesting IDE window, subject to its permissions and approvals. |
+| Edit and Apply | Continue sends the editing prompt through the bridge and handles the change in the IDE. |
+
+To compare the two paths, switch the Chat selector to a direct model such as **Qwen4 - Quick Chat** and start a fresh conversation with the same question and attachments. Switch back to **Python agent - Qwen4-35B-A3B** to restore routing. A direct entry points at the model server and uses its key. The bridge preserves existing direct entries and only creates its own entry.
+
+### First setup on the IDE machine
+
+Use Python 3.10 or later. The bridge and terminal agent use the standard library. Start the [included server](server/README.md) or have an OpenAI-compatible chat completions endpoint ready.
+
+1. Use a checkout on the IDE machine or [build the archive](#build-the-portable-archive) and copy it to `~/qwen-agent.pyz` there.
+2. Open `~/.continue/config.yaml`. Keep your existing v1 configuration with a top-level block list of models. For a new file, use the minimal example below.
+3. Put the model server's key in `~/.config/qwen-agent/upstream.key` on the IDE machine. On Linux, restrict the directory to mode `0700` and the file to `0600`. The bridge generates a separate token for Continue.
+
+```yaml
+name: Local Config
+version: 1.0.0
+schema: v1
+models: []
+```
+
+The upstream defaults to `http://127.0.0.1:8081/v1`. For a separate model host, set `QWEN_AGENT_UPSTREAM` to its API base including `/v1`. For example, replace the URL below with your endpoint. Use plain HTTP only on a trusted network.
 
 ```sh
 export QWEN_AGENT_UPSTREAM=https://qwen.example.com/v1
 python3 ~/qwen-agent.pyz --continue --model Qwen4-35B-A3B --key-file ~/.config/qwen-agent/upstream.key
 ```
 
-In Windows PowerShell, use the equivalent commands.
+From a checkout, replace `python3 ~/qwen-agent.pyz` with `python3 .` in the repository root. In Windows PowerShell, use the equivalent commands.
 
 ```powershell
 $env:QWEN_AGENT_UPSTREAM = "https://qwen.example.com/v1"
 python "$HOME/qwen-agent.pyz" --continue --model Qwen4-35B-A3B --key-file "$HOME/.config/qwen-agent/upstream.key"
 ```
 
-For a source checkout, substitute the path to the checkout for the archive. In Continue, select **Local Config** and **Python agent - Qwen4-35B-A3B** for chat, edit and apply. Start a fresh conversation when switching models. A workspace-specific profile selected in the IDE can override these defaults.
+Leave the bridge running. It registers `qwen-python-agent` at `http://127.0.0.1:8765/v1` with a 32,768-token context and up to 4,096 output tokens. Select the model in Local Config and try `What is 4*4?` in Chat. If the entry is missing, use **Find Action → Continue: Restart Process** and check the selected profile.
 
-Existing direct entries can stay in the list for comparisons. If you omit `--key-file`, the bridge requires a direct entry with the matching model and API address and a literal 64-character hexadecimal key.
-
-| Mode | Project access |
-| --- | --- |
-| Chat | The model sees conversation text and IDE context you attach. |
-| Plan | The harness can request read-only tools from Continue. |
-| Agent | Continue can perform project operations according to its tool policies and approvals. |
-
-The bridge listens on `127.0.0.1:8765` with a separate random token. Each request carries the originating conversation and available tools. Python selects tools and returns calls to that IDE window. For an explicit read in Plan or Agent, the harness can request `read_file` before inference. Continue resolves paths inside the requesting project and sends the results back for the next step. Python keeps no shared workspace path or conversation history. The IDE controls tool execution, including edits and terminal commands.
-
-The bridge omits tools for greetings and simple general questions. For a self-contained calculation such as `What is 4*4?`, it sends Qwen just the current question and system or developer instructions. Continue keeps the full conversation for later turns. A follow-up such as `Multiply it by 4` still includes the conversation.
-
-The bridge accepts requests from multiple IDE windows. When Continue closes a request, the bridge closes its connection to the model server. A single-slot server may need to finish its current batch before another request can run. The trace shows cancellation events, selected tools, input token counts when available and elapsed time.
-
-For the original fixed-workspace Chat integration, start the bridge with `--continue -w /path/to/project` instead. Its Python tools always use that path, regardless of which IDE window requests them. Add `--edit` for terminal approval of each change.
-
-On Linux, adapt [the example user service](qwen-agent.service.example) to start the project-independent bridge at login. Set the API base and model before installing it as `~/.config/systemd/user/qwen-agent.service`. Run `systemctl --user daemon-reload` and `systemctl --user enable --now qwen-agent`. View the trace with `journalctl --user -u qwen-agent -f`.
-
-### Debug requests
-
-Add `--debug-log` to the bridge command to record authenticated Continue requests in `~/.local/state/qwen-agent/debug.jsonl` on the IDE machine. Logging is off by default. To change it for a user service, edit its `ExecStart` line and run `systemctl --user daemon-reload && systemctl --user restart qwen-agent` between requests.
-
-Follow the log with `jq` on the IDE machine.
+For automatic startup on Linux, stop the foreground bridge and adapt [qwen-agent.service.example](qwen-agent.service.example). Set the upstream in the unit itself. Install it as `~/.config/systemd/user/qwen-agent.service` on the IDE machine. Start the service and check the journal for the model name.
 
 ```sh
-tail -n 10 -F ~/.local/state/qwen-agent/debug.jsonl | jq --unbuffered .
+systemctl --user daemon-reload
+systemctl --user enable --now qwen-agent
+journalctl --user -u qwen-agent -n 30
 ```
 
-Each line is one JSON event. Match `request_id` across events, even when requests overlap. Times are UTC and `elapsed_ms` is measured from the start of the request.
+If you omit `--key-file`, the bridge looks for a direct entry with the same model, upstream URL and a literal 64-character lowercase hexadecimal key.
 
-When logging is enabled, the bridge also sends the 16-digit hexadecimal ID as the `X-Request-ID` HTTP header. A server that records this header can correlate the model request with the bridge trace. The ID stays outside the model prompt.
+### How routing works
 
-| Event | Contents |
+Continue sends the current conversation and available tools with each request. The bridge keeps no shared project path or conversation history. Leave off `-w` to let each IDE window use its own project.
+
+| Example | What reaches Qwen |
 | --- | --- |
-| `continue_request` | Original request body, including supplied history, system instructions and tool schemas |
-| `routing` | Available and selected IDE tools, removed message count and whether a direct read bypassed inference |
-| `qwen_request` | Outgoing JSON body after prompt and tool selection |
-| `qwen_result` | Model round-trip time, finish reason and token usage when available |
-| `continue_response` | Assistant text or tool calls returned to the IDE |
-| `error` or `cancelled` | Rejected request, model error or disconnected client |
+| `Hello` | The conversation without tool definitions. |
+| `What is 4*4?` | The question and system or developer instructions, without unrelated history or tools. |
+| `Multiply it by 4` | The conversation needed to interpret the follow-up. |
+| `Read settings.gradle.kts and explain what it does.` | When Continue offers a compatible `read_file`, the bridge asks the IDE to read first. Qwen receives the result on the next request. |
+| `Find usages of MainActivity` | Relevant search and read tools when available. |
 
-For a direct read, the bridge returns a tool call without contacting Qwen. Continue sends the tool result in a new request. Match the call's `id` to the result's `tool_call_id`.
-
-The log excludes HTTP headers and masks the configured keys and common credential fields. Prompts, source code, tool output and replies can still contain sensitive information. Keep these files private. On Linux the log directory must be owner-only and files are created with mode `0600`. The bridge rotates the log at 10 MiB and retains three previous files. Disabling logging leaves existing files intact.
+[Routing rules](routing.py) recognize English requests, relative paths and short follow-ups. For one turn, prefix a request with `[tools=none]`, `[tools=all]` or a list such as `[tools=read_file]`. Overrides can only select available tools. Plan still restricts the selection to inspection. Each turn allows up to eight tool calls.
 
 ### Backup and restore
 
-On first launch the bridge verifies a private backup of the Continue configuration in `~/.continue/.qwen-agent-backups/`. These backups contain credentials. Both all-project and fixed-workspace profiles use a 32,768-token context window. The bridge updates an older numeric context setting in its own entry on startup and preserves the local token. Configure the model server with the same window.
+Before changing the configuration, the bridge saves and verifies a private copy under `~/.continue/.qwen-agent-backups/`. Backups contain credentials. On startup it upgrades an older numeric context length in the generated block and preserves the local token. Other manual edits to that block can prevent startup or removal.
 
-To remove the Python option, stop the bridge with Ctrl+C or run `systemctl --user disable --now qwen-agent` for a user service. Then run the following command on the IDE machine.
+To remove the generated entry on the IDE machine, stop the bridge with Ctrl+C or `systemctl --user disable --now qwen-agent`. Use the same archive to restore the configuration.
 
 ```sh
 python3 ~/qwen-agent.pyz --restore-continue
 ```
 
-The command backs up the current configuration and removes only the generated block. It stops if the block contains unrecognized edits.
+This backs up the current file and leaves other model entries in place.
+
+## Try it locally
+
+Run from the repository root. The tests use temporary projects and simulated responses. For the full suite including HTTP logging, run the tests with the [server virtual environment](server/README.md#run-from-the-repository-root).
+
+```sh
+python3 -m unittest -v
+```
+
+On the model host, the terminal agent defaults to `~/llm/qwen4.sock` and `~/llm/api.key`. The live check asks Qwen to retrieve a random code from a temporary file using a tool and report it back.
+
+```sh
+python3 . --check
+python3 . -w . "Read routing.py and explain how it works."
+```
+
+For a remote endpoint, supply both `--base-url` and `--key-file`. Add `--model` for another compatible alias.
+
+```sh
+python3 . --base-url https://qwen.example.com/v1 --key-file ~/.config/qwen-agent/upstream.key -w .
+```
+
+Omit the prompt to start a conversation. Use `/tools` to list registered tools, `/reset` to clear the last four exchanges and `/quit` to exit. The terminal drops tool results between turns and caps each completion at 2,048 tokens.
+
+### Fixed workspace access
+
+Without `-w`, the terminal agent has no project tools. With `-w`, Python runs `list_files`, `read_file` and `search_text` inside the chosen directory. For a direct read, use the exact relative path and quote paths containing spaces. For a model-requested read, prefix the task with `[tools=read_file]`.
+
+Run `python3 . -w . --edit` in an interactive terminal to enable `replace_text`. Each replacement must match a unique block in an existing file. Inspect the diff and type `yes` to apply it or press Enter to decline. Approved edits persist if a later request fails.
+
+Python has no shell tool. It skips hidden paths, symlinks, common credentials and several build directories. Reads are limited to regular UTF-8 files of at most 512 KiB, 80 lines per page and 4,000 characters per result. Literal searches inspect up to 1,000 candidate files and return up to 25 matches. Keep secrets outside the workspace. Prompts and file excerpts go to the server.
+
+For a **single fixed project** in Continue, use `--continue -w /path/to/project` with the same upstream settings. This creates a Chat-only entry called **Qwen - Python agent**. All windows use that one directory and its Python tools. Add `--edit` for terminal approval of each change.
+
+## Debug requests
+
+Both logs are opt-in. Add `--debug-log` to the bridge command and set [`QWEN4_DEBUG_LOG=1` on the server](server/README.md#trace-a-request). Restart the affected process while idle. After editing a systemd unit, run `systemctl --user daemon-reload` before restarting it.
+
+| Machine | Private JSON Lines log | What to look for |
+| --- | --- | --- |
+| IDE | `~/.local/state/qwen-agent/debug.jsonl` | `continue_request` shows the original input. `routing` shows selected tools and removed messages. `qwen_request` shows what went upstream. `qwen_result` records duration and usage. `continue_response` shows what went back to the IDE. |
+| Server | `~/.local/state/qwen4/debug.jsonl` | `server_request` and `server_response` show the model input, reply, tool calls, usage and timings when available. |
+
+Follow the bridge log on the IDE machine with `jq`.
+
+```sh
+tail -n 10 -F ~/.local/state/qwen-agent/debug.jsonl | jq --unbuffered .
+```
+
+Match `request_id` across machines. The bridge sends it in the `X-Request-ID` header when logging is enabled. Timestamps are UTC. Each side measures `elapsed_ms` from its own request start. Look for `error` or `cancelled` if a request stops early.
+
+A direct IDE read skips inference on its first request. Match the tool call's `id` to the next request's `tool_call_id`. Direct Quick Chat bypasses the bridge and appears only in the server log.
+
+The bridge waits for a complete model reply before returning it to Continue, even when the IDE asks for a stream. If the panel stays blank, check `journalctl --user -u qwen4 -f` on the model host for prompt processing and generation progress.
+
+Both logs omit HTTP headers and mask configured keys and common credential fields. Prompts, source code and replies can still contain secrets. Keep logs private. On Linux the log directories must be owner-only. Files use mode `0600` and rotate at 10 MiB with three backups. Disabling logging leaves existing files intact.
 
 ## Build the portable archive
 
-From the repository root, package the runtime modules. The archive excludes local settings, credentials and tests.
+From the repository root, package the client and bridge. The archive excludes the server, credentials, configuration and tests.
 
 ```sh
 mkdir -p dist
@@ -143,6 +161,17 @@ python3 -m zipfile -c dist/qwen-agent.pyz __main__.py harness.py routing.py qwen
 python3 dist/qwen-agent.pyz --help
 ```
 
+## Update an existing installation
+
+Run the tests from the updated checkout. A Git pull leaves running processes and installed archives unchanged. Restart services between requests.
+
+| Changed files | Action |
+| --- | --- |
+| `server/` Python modules | On the model host, [test and restart the server](server/README.md#update-the-server). |
+| Agent or bridge modules | [Rebuild the archive](#build-the-portable-archive), copy it to `~/qwen-agent.pyz` on the IDE machine and run `systemctl --user restart qwen-agent` there. For a source launch, restart the bridge from the updated checkout. |
+| [debug_log.py](debug_log.py) | Update both processes. They share the log writer. |
+| Service examples | Review the installed units separately. Preserve local settings and reload systemd after changes. |
+
 ## Extend the agent
 
-[The harness](harness.py) runs the conversation loop. [The client](qwen.py) handles HTTP. [The bridge](continue_bridge.py) translates Continue requests. To add a tool, define a method on [Workspace](workspace.py) with typed `str` or `int` parameters, a short docstring and a string result. Register it in `Workspace.tools()`. Ask for the tool by name or add a routing rule and cover it in [the routing tests](tests/test_routing.py).
+[The harness](harness.py) runs the tool loop. [The bridge](continue_bridge.py) handles IDE requests and [the configuration module](continue_config.py) manages the Continue entry. To add a terminal tool, define a method on [Workspace](workspace.py) with typed `str` or `int` parameters, a short docstring and a string result. Register it in `Workspace.tools()`. Ask for the tool by name or add a [routing rule](routing.py) and cover it in [the routing tests](tests/test_routing.py). Continue supplies its own tools in the all-project setup.
